@@ -1,0 +1,16 @@
+run_id,prompt,design,metric,value_seconds,tool_called
+long-01-sentence-rep1,Explain in four or five sentences why the sky is blue.,naive_full_reply,time_to_first_chunk,20.723,1
+long-01-sentence-rep1,Explain in four or five sentences why the sky is blue.,sentence_streaming,time_to_first_chunk,17.017,1
+long-02-clause-rep1,Explain in four or five sentences why the sky is blue.,clause_streaming,time_to_first_chunk,3.337,1
+long-03-sentence-rep1,"Give me a short, step by step explanation of how to make a cup of tea.",naive_full_reply,time_to_first_chunk,22.610,1
+long-03-sentence-rep1,"Give me a short, step by step explanation of how to make a cup of tea.",sentence_streaming,time_to_first_chunk,14.322,1
+long-04-clause-rep1,"Give me a short, step by step explanation of how to make a cup of tea.",clause_streaming,time_to_first_chunk,18.215,1
+long-05-sentence-rep1,Describe how a bill becomes a law in about five sentences.,naive_full_reply,time_to_first_chunk,16.020,1
+long-05-sentence-rep1,Describe how a bill becomes a law in about five sentences.,sentence_streaming,time_to_first_chunk,16.020,1
+long-06-clause-rep1,Describe how a bill becomes a law in about five sentences.,clause_streaming,time_to_first_chunk,4.221,1
+long-07-sentence-rep1,Tell me about the water cycle in a few sentences.,naive_full_reply,time_to_first_chunk,17.025,1
+long-07-sentence-rep1,Tell me about the water cycle in a few sentences.,sentence_streaming,time_to_first_chunk,14.096,1
+long-08-clause-rep1,Tell me about the water cycle in a few sentences.,clause_streaming,time_to_first_chunk,3.240,1
+long-09-sentence-rep1,"Explain how vaccines work, in four sentences.",naive_full_reply,time_to_first_chunk,28.788,1
+long-09-sentence-rep1,"Explain how vaccines work, in four sentences.",sentence_streaming,time_to_first_chunk,21.222,1
+long-10-clause-rep1,"Explain how vaccines work, in four sentences.",clause_streaming,time_to_first_chunk,3.303,1
