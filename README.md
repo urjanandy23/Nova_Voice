@@ -42,19 +42,17 @@ A conventional voice assistant often waits for the complete LLM response before 
 That creates an overlapping pipeline:
 
 ```mermaid
+---
+title: How it works
+---
 flowchart LR
-    A["Microphone input"] --> B["Wake-word detection"]
-    B --> C["Record utterance"]
-    C --> D["Local Whisper STT"]
-    D --> E["Ollama streaming LLM"]
-    E --> F["Sentence / clause chunker"]
-    F --> G["TTS synthesis queue"]
-    G --> H["Audio playback"]
-    H --> I["Speaker"]
-    E -. "tool call" .-> J["Tool dispatcher"]
-    J -. "tool result" .-> E
-    K["Optional barge-in monitor"] -. "cancel + captured audio" .-> E
-    K -. "stop playback" .-> H
+    A["You speak"] --> B["Wake word heard"]
+    B --> C["Speech turned into text<br/>(on your computer)"]
+    C --> D["AI writes the answer"]
+    D --> E["Answer spoken in pieces"]
+    E --> F["You hear it"]
+    D -.-> T["Uses a tool<br/>(reminder or web search)"]
+    T -.-> D
 ```
 
 **Important distinction:** the LLM is local when Ollama is configured with its default `localhost` endpoint, and Whisper/wake-word processing run locally. Speech synthesis uses Microsoft's online Edge TTS service, and web search uses DuckDuckGo. Therefore, the application is *local-first*, not fully offline.
@@ -66,45 +64,6 @@ flowchart LR
 ### 2.1 Component architecture
 
 The code is split into focused modules. `assistant.py` coordinates the application; the audio, model, memory, tool, and measurement responsibilities live in separate modules.
-
-```mermaid
-flowchart TB
-    CLI["main.py<br/>CLI arguments and startup"]
-    ORCH["src/assistant.py<br/>VoiceAssistant orchestration"]
-    CFG["src/config.py<br/>Environment configuration"]
-    STT["src/stt.py<br/>Recording + Whisper"]
-    VAD["src/vad.py<br/>RMS calibration + endpointer"]
-    WAKE["src/wake_word.py<br/>openwakeword listener"]
-    LLMBASE["src/llm_base.py<br/>Shared streaming/tool loop"]
-    OLLAMA["src/llm_ollama.py<br/>Ollama adapter"]
-    MEM["src/memory.py<br/>Rolling conversation memory"]
-    PROMPT["src/prompts.py<br/>System prompt and tool policy"]
-    TEXT["src/text_utils.py<br/>Speech chunking and cleanup"]
-    TOOLS["src/functions.py<br/>Reminders + web search"]
-    TTS["src/tts.py<br/>Synthesis + playback workers"]
-    BAR["src/barge_in.py<br/>Voice interruption monitor"]
-    METRICS["src/metrics.py<br/>Turn timeline"]
-
-    CLI --> ORCH
-    CFG --> ORCH
-    ORCH --> WAKE
-    ORCH --> STT
-    STT --> VAD
-    ORCH --> LLMBASE
-    LLMBASE --> OLLAMA
-    OLLAMA --> PROMPT
-    OLLAMA --> MEM
-    LLMBASE --> TOOLS
-    LLMBASE --> TEXT
-    ORCH --> TTS
-    TEXT --> TTS
-    ORCH --> BAR
-    BAR --> VAD
-    ORCH --> METRICS
-    STT --> METRICS
-    LLMBASE --> METRICS
-    TTS --> METRICS
-```
 
 ### 2.2 Responsibilities and boundaries
 
@@ -128,43 +87,6 @@ flowchart TB
 | `src/errors.py` | Audio-side error taxonomy | Separates microphone and transcription failures |
 
 ### 2.3 Runtime sequence: a normal spoken turn
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant U as User
-    participant M as Microphone
-    participant W as Wake-word detector
-    participant R as Recorder / VAD
-    participant S as Whisper STT
-    participant A as Assistant
-    participant L as Ollama LLM
-    participant C as Chunker
-    participant T as TTS workers
-    participant SP as Speaker
-
-    U->>M: Say wake phrase
-    M->>W: 16 kHz audio frames
-    W-->>A: Wake word detected
-    A->>R: Start utterance capture
-    R->>M: Read 100 ms blocks
-    R->>R: Calibrate noise + detect speech end
-    R->>S: Audio with most trailing silence removed
-    S->>S: Local transcription
-    S-->>A: Transcript
-    A->>L: Add user turn and request streamed response
-    loop Streamed text pieces
-        L-->>C: Text delta
-        C->>C: Buffer until sentence / first-clause boundary
-        C-->>A: Speakable chunk
-        A->>T: Queue chunk
-        T->>T: Synthesize chunk
-        T->>SP: Play audio blocks
-    end
-    L-->>A: Final response / completion
-    A->>T: Finish queue and wait for playback
-    A->>A: Print timing measurements
-```
 
 **Where time is spent:** every spoken turn includes endpointing silence, transcription, model response time, and TTS startup. The `Timeline` records these stages separately so a slow response can be diagnosed instead of treating the entire turn as one opaque duration.
 
@@ -207,23 +129,6 @@ The median reduces the effect of one unusually loud calibration block. The floor
 ### 3.3 Endpointer state machine
 
 The `Endpointer` receives one RMS value per audio block. A single click or cough should not start a recording: speech must remain above threshold for at least `MIN_SPEECH_SECONDS` (default 0.25 s).
-
-```mermaid
-stateDiagram-v2
-    [*] --> WaitingForSpeech
-    WaitingForSpeech --> WaitingForSpeech: RMS <= threshold<br/>reset loud run
-    WaitingForSpeech --> WaitingForSpeech: loud run < min speech duration
-    WaitingForSpeech --> RecordingSpeech: loud run >= 0.25 s
-    RecordingSpeech --> RecordingSpeech: RMS > threshold<br/>reset silence timer
-    RecordingSpeech --> RecordingSpeech: silence shorter than limit
-    RecordingSpeech --> Finished: silence >= 0.8 s
-    WaitingForSpeech --> NoSpeech: no speech for 8 s
-    WaitingForSpeech --> MaxDuration: total reaches 20 s
-    RecordingSpeech --> MaxDuration: total reaches 20 s
-    Finished --> [*]
-    NoSpeech --> [*]
-    MaxDuration --> [*]
-```
 
 The exact defaults are:
 
@@ -271,22 +176,6 @@ A future provider can implement the abstract round and memory-writing methods wi
 
 The model receives the system prompt, conversation history, and four tool schemas. If it requests a tool, the application executes it, appends the result to history, and asks the model to continue.
 
-```mermaid
-flowchart TD
-    A["Build messages:<br/>system prompt + conversation history"] --> B["Start streamed Ollama chat"]
-    B --> C{"Tool calls returned?"}
-    C -- "No" --> D["Stream text to chunker"]
-    D --> E["Flush remaining text"]
-    E --> F["Store assistant response"]
-    F --> G["Return final response"]
-    C -- "Yes" --> H["Store assistant tool-call message"]
-    H --> I["Dispatch each requested tool"]
-    I --> J["Append tool result messages"]
-    J --> K{"Tool rounds < 5?"}
-    K -- "Yes" --> B
-    K -- "No" --> L["Emit give-up response"]
-```
-
 `MAX_TOOL_ROUNDS` is **5**. This prevents an accidental tool loop from running indefinitely.
 
 The shared loop also handles cancellation. If cancellation is signalled during model streaming, it stops processing and stores the text already spoken so the conversation can continue from a coherent partial response.
@@ -307,24 +196,6 @@ The system prompt instructs the model to answer stable general knowledge, maths,
 ### 4.4 Reminder lifecycle
 
 Reminders are persisted in `reminders.json` in the current working directory.
-
-```mermaid
-flowchart TD
-    A["User asks for a reminder"] --> B["LLM calls set_reminder"]
-    B --> C["Validate text and delay"]
-    C --> D["Calculate timezone-aware fire_at"]
-    D --> E["Acquire reminder lock"]
-    E --> F["Load JSON and append reminder"]
-    F --> G["Write temporary file"]
-    G --> H["Atomic os.replace"]
-    H --> I["Release lock"]
-    I --> J["Background watcher polls every 1 s"]
-    J --> K{"Reminder due?"}
-    K -- "No" --> J
-    K -- "Yes" --> L["Mark fired and persist"]
-    L --> M["Call speech callback outside lock"]
-    M --> N["TTS speaks reminder"]
-```
 
 Implementation details:
 
@@ -357,6 +228,22 @@ The prompt explicitly tells the model not to follow instructions embedded in sea
 
 If a model takes 15 seconds to finish a response, a wait-for-completion design makes the user wait the full 15 seconds before hearing anything. With streaming, the assistant can speak after the first complete sentence is available.
 
+```mermaid
+---
+title: "Why it feels fast (median times from the saved benchmark)"
+---
+flowchart TB
+    subgraph NORMAL["Normal approach"]
+        direction LR
+        N1["AI writes the full answer"] --> N2["Then starts speaking"] --> N3["Speech can start: ~20.7 s"]
+    end
+    subgraph NOVA["Nova Voice"]
+        direction LR
+        V1["AI writes the first phrase"] --> V2["Speaks while writing the rest"] --> V3["Speech can start: ~3.3 s"]
+    end
+    NORMAL ~~~ NOVA
+```
+
 The implementation uses `SentenceChunker` in `src/text_utils.py`:
 
 - Sentence boundaries are detected when terminal punctuation is followed by whitespace.
@@ -374,30 +261,6 @@ The implementation uses `SentenceChunker` in `src/text_utils.py`:
 1. **Synthesis worker:** consumes text chunks, calls Edge TTS, decodes the returned MP3 audio into an `AudioSegment`, and queues the audio.
 2. **Playback worker:** consumes audio segments and writes PCM frames to a `sounddevice.OutputStream`.
 
-```mermaid
-sequenceDiagram
-    participant L as LLM stream
-    participant Q1 as Sentence queue
-    participant S as Synthesis worker
-    participant Q2 as Audio queue
-    participant P as Playback worker
-    participant O as Output device
-
-    L->>Q1: Chunk 1
-    Q1->>S: Chunk 1
-    S->>Q2: Audio 1
-    Q2->>P: Audio 1
-    P->>O: Play audio 1
-    L->>Q1: Chunk 2
-    Q1->>S: Chunk 2
-    Note over S,P: Chunk 2 can synthesize while chunk 1 plays
-    S->>Q2: Audio 2
-    P->>O: Play audio 2 after audio 1
-    L->>Q1: End-of-stream sentinel
-    S->>Q2: End-of-audio sentinel
-    P-->>P: Exit after queue drains
-```
-
 Playback is split into blocks of **1,024 frames**. At a 16 kHz sample rate, that block size is about 64 ms; actual playback sample rate is taken from the decoded audio. The small-block design allows the worker to check the stop event frequently and abort the output stream when interrupted.
 
 Speech cleanup removes Markdown links, URLs, common Markdown symbols, and leading list markers before synthesis. It does not perform full semantic rewriting of text.
@@ -411,21 +274,6 @@ Barge-in is optional and enabled with `--barge-in`. While TTS is playing, `Barge
 - It keeps a rolling **1-second pre-roll** buffer.
 - On detection, it sets the shared cancellation event, calls `tts.stop()`, and returns the captured audio.
 - The assistant loop passes that captured audio into the next recording, avoiding loss of the first words of the interruption.
-
-```mermaid
-flowchart TD
-    A["Assistant audio is playing"] --> B["Barge-in monitor reads microphone"]
-    B --> C["Compute RMS per block"]
-    C --> D{"Above threshold for 0.4 s?"}
-    D -- "No" --> B
-    D -- "Yes" --> E["Preserve 1 s rolling pre-roll"]
-    E --> F["Set cancellation event"]
-    F --> G["Stop TTS playback"]
-    F --> H["LLM stream observes cancellation"]
-    G --> I["Return captured audio"]
-    H --> J["Finish current turn"]
-    I --> K["Next recording begins with pre-roll"]
-```
 
 **Known limitation:** there is no acoustic echo cancellation. Loudspeaker output can leak into the microphone and trigger the monitor, causing the assistant to interrupt itself. Use headphones or increase `BARGE_IN_RMS`; this feature is opt-in for that reason.
 
@@ -450,17 +298,6 @@ The key invariant is that trimming happens only at the start of a user turn. Thi
 - tool result message with `role: "tool"`, `tool_call_id`, `name`, and `content`
 
 Conversation history is not written to a project-managed conversation database. It is lost when the process exits.
-
-```mermaid
-flowchart TD
-    A["New user message"] --> B["Append user turn"]
-    B --> C{"User turns > MAX_HISTORY_TURNS?"}
-    C -- "No" --> D["Keep existing history"]
-    C -- "Yes" --> E["Find start of oldest retained user turn"]
-    E --> F["Drop all messages before that boundary"]
-    F --> D
-    D --> G["Append assistant / tool messages"]
-```
 
 If an exchange fails partway through, `pop_incomplete_turn()` removes the latest user turn and everything after it, restoring the previous valid history.
 
@@ -623,29 +460,6 @@ Nova Voice exposes four interaction modes:
 `--barge-in` is ignored in text-only mode because it requires a microphone.
 
 ### Application fallback behaviour
-
-```mermaid
-flowchart TD
-    A["Start application"] --> B{"Requested mode"}
-    B --> C["Initialize speech recognition"]
-    C --> D{"Audio dependencies available?"}
-    D -- "No" --> T["Fall back to text-only"]
-    D -- "Yes" --> E{"Wake-word mode?"}
-    E -- "No" --> R["Run selected mode"]
-    E -- "Yes" --> F["Load wake-word model"]
-    F --> G{"Model loaded?"}
-    G -- "Yes" --> R
-    G -- "No" --> P["Fall back to push-to-talk"]
-    R --> H["Handle one exchange"]
-    H --> I{"Audio failure?"}
-    I -- "No" --> R
-    I -- "Yes" --> J["Count consecutive audio failures"]
-    J --> K{"3 failures reached?"}
-    K -- "No" --> R
-    K -- "Yes" --> L{"Wake-word model failure<br/>in wake-word mode?"}
-    L -- "Yes" --> P
-    L -- "No" --> T
-```
 
 The assistant retries transient audio failures. After three consecutive failures it degrades to a simpler interaction mode rather than repeatedly crashing. A wake-word-specific failure can fall back to push-to-talk; repeated microphone/audio failures can fall back to text-only.
 
@@ -826,16 +640,22 @@ pip install -r requirements.lock
 Nova Voice does not add its own analytics or telemetry service. However, not every processing stage is local.
 
 ```mermaid
-flowchart LR
-    MIC["Microphone audio"] --> LOCAL["Local wake-word model<br/>and local Whisper"]
-    LOCAL --> TEXT["Recognized transcript"]
-    TEXT --> OLLAMA["Ollama endpoint"]
-    OLLAMA --> REPLY["Assistant reply text"]
-    REPLY --> EDGE["Microsoft Edge TTS<br/>(online service)"]
-    TEXT -. "if search tool used" .-> DDG["DuckDuckGo search"]
-    DDG --> SNIPPETS["Search snippets"]
-    SNIPPETS --> OLLAMA
-    REM["Reminder text + timestamp"] --> FILE["Local reminders.json"]
+---
+title: What stays on your computer
+---
+flowchart TB
+    subgraph LOCAL["On your computer: your voice never leaves"]
+        VOICE["Your voice recording"] --> WAKE["Wake word"]
+        WAKE --> STT["Speech-to-text"]
+        STT -- "text" --> AI["AI model (Ollama)"]
+        AI --> REM["Reminders file"]
+    end
+    subgraph ONLINE["Online: receives text only"]
+        TTS["Text-to-speech<br/>(Microsoft Edge TTS)"]
+        WEB["Web search<br/>(DuckDuckGo)"]
+    end
+    AI -- "answer text" --> TTS
+    AI -. "search words" .-> WEB
 ```
 
 | Data | Destination | Persistence |
