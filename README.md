@@ -230,19 +230,23 @@ If a model takes 15 seconds to finish a response, a wait-for-completion design m
 
 ```mermaid
 ---
-title: "Why it feels fast (median times from the saved benchmark)"
+config:
+  gantt:
+    leftPadding: 180
 ---
-flowchart TB
-    subgraph NORMAL["Normal approach"]
-        direction LR
-        N1["AI writes the full answer"] --> N2["Then starts speaking"] --> N3["Speech can start: ~20.7 s"]
-    end
-    subgraph NOVA["Nova Voice"]
-        direction LR
-        V1["AI writes the first phrase"] --> V2["Speaks while writing the rest"] --> V3["Speech can start: ~3.3 s"]
-    end
-    NORMAL ~~~ NOVA
+gantt
+    title Time until the assistant can start speaking (median, saved benchmark)
+    dateFormat x
+    axisFormat %S s
+    section Wait for full answer
+    Writing full answer (20.7 s)     :a1, 0, 20720
+    section Sentence streaming
+    Writing first sentence (16.0 s)  :b1, 0, 16020
+    section Nova Voice (clause cut)
+    Writing first phrase (3.3 s)     :c1, 0, 3340
 ```
+
+*Median of 5 prompts per design; time until the first text chunk is ready to speak, before speech synthesis.*
 
 The implementation uses `SentenceChunker` in `src/text_utils.py`:
 
